@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Trace de barre</title>
+<meta name="claude:search" content="Application web qui suit l'extrémité d'une barre de musculation dans une vidéo, trace sa trajectoire, estime sa vitesse, garde les vidéos dans une galerie et compare deux trajectoires. Aussi appelée bar path tracker. Style noir et blanc en verre dépoli.">
+<style>
+:root{--g:#39ff14;--fg:#fff;--mut:#a8a8a8;--glass:rgba(255,255,255,.08);--line:rgba(255,255,255,.18)}
+*{box-sizing:border-box}
+body{margin:0;color:var(--fg);font:16px/1.45 system-ui,sans-serif;background:#050505;min-height:100vh;padding:env(safe-area-inset-top) 0 0}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:radial-gradient(circle at 15% 10%,#6a6a6a 0,transparent 38%),radial-gradient(circle at 90% 45%,#484848 0,transparent 42%),radial-gradient(circle at 30% 95%,#3a3a3a 0,transparent 40%),#050505}
+main{max-width:640px;margin:auto;padding:16px 16px calc(96px + env(safe-area-inset-bottom))}
+h1{font-size:24px;margin:0 0 10px}p{margin:6px 0;color:var(--mut)}
+.glass,button,.file,select,input[type=number],nav{background:var(--glass);border:1px solid var(--line);-webkit-backdrop-filter:blur(18px) saturate(140%);backdrop-filter:blur(18px) saturate(140%)}
+.glass{border-radius:18px;padding:14px;margin:10px 0}
+button,.file,select,input[type=number]{font:inherit;color:var(--fg);border-radius:14px;padding:11px 14px}
+button,.file{font-weight:600;cursor:pointer;display:inline-block}
+button.main,.file.main{background:#fff;color:#000}
+button:disabled{opacity:.35}
+select{min-width:0;flex:1}option{color:#000}
+input[type=number]{width:96px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+canvas{width:100%;max-height:60vh;object-fit:contain;display:block;background:#000;border-radius:14px;touch-action:manipulation}
+input[type=range]{width:100%;accent-color:#fff}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+video#v{position:fixed;left:0;top:0;width:2px;height:2px;opacity:.01;pointer-events:none}
+#msg{color:var(--fg);min-height:1.5em}
+nav{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));max-width:616px;margin:auto;border-radius:22px;display:flex;padding:6px;gap:6px;z-index:5}
+nav button{flex:1;border:0;background:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+nav button[aria-current=page]{background:#fff;color:#000}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.item{margin:0;padding:8px;min-width:0}
+.item img,.item video{width:100%;aspect-ratio:3/4;object-fit:contain;background:#000;border-radius:12px;display:block}
+.item b{display:block;margin-top:6px}.item small{display:block;color:var(--mut)}
+.item button{padding:7px 10px;font-size:14px}
+.sk{border-radius:14px;background:linear-gradient(100deg,#171717 30%,#333 50%,#171717 70%);background-size:300% 100%;animation:sh 1.2s infinite linear}
+@keyframes sh{from{background-position:100% 0}to{background-position:0 0}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important}}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main id="skel" aria-busy="true" aria-label="Chargement">
+  <div class="sk" style="height:30px;width:55%"></div>
+  <div class="sk" style="height:46px;margin-top:18px"></div>
+  <div class="sk" style="height:46vh;margin-top:14px"></div>
+  <div class="row"><div class="sk" style="height:44px;flex:1"></div><div class="sk" style="height:44px;flex:1"></div></div>
+  <div class="sk" style="height:60px;margin-top:20px"></div>
+</main>
+<div id="root" hidden>
+<main>
+<section id="t-an">
+  <h1>Analyser</h1>
+  <div class="row"><label class="file main">Choisir une vidéo<input id="file" type="file" accept="video/*"></label></div>
+  <p>Filme de profil, téléphone fixe.</p>
+  <div id="app" hidden>
+    <div id="trim" class="glass" hidden>
+      <b>Découpe ta vidéo</b>
+      <canvas id="tcv"></canvas>
+      <label>Début <span id="l0"></span><input id="t0" type="range" min="0" step="0.05"></label>
+      <label>Fin <span id="l1"></span><input id="t1" type="range" min="0" step="0.05"></label>
+      <div class="row"><button id="tplay">Voir l'extrait</button><button id="tok" class="main">Valider la coupe</button></div>
+    </div>
+    <div id="work" class="glass">
+      <div class="row"><select id="move" aria-label="Mouvement"><option>Squat</option><option>Bench press</option><option>Deadlift</option></select>
+      <input id="load" type="number" inputmode="decimal" min="0" step="0.5" placeholder="kg" aria-label="Charge en kg"></div>
+      <canvas id="cv"></canvas>
+      <input id="seek" type="range" min="0" step="0.01" value="0" aria-label="Position dans la vidéo">
+      <div class="row">
+        <button id="go" class="main" disabled>Lancer le suivi</button>
+        <button id="play" disabled>Lire</button>
+        <button id="fix" disabled>Corriger ici</button>
+        <button id="stop" hidden>Arrêter</button>
+      </div>
+      <div class="row"><button id="recut">Recouper</button><button id="cal">Calibrer la vitesse</button>
+      <label>Disque <input id="diam" type="number" inputmode="decimal" value="45" min="10" max="60"> cm</label></div>
+      <p id="speed">Vitesse : calibre un disque, puis lance le suivi.</p>
+      <div class="row"><button id="save" class="main" disabled>Créer la vidéo</button><button id="dlnow" hidden>Télécharger sur le téléphone</button></div>
+      <p id="dlmsg" role="status"></p>
+    </div>
+  </div>
+  <p id="msg" role="status"></p>
+</section>
+<section id="t-ga" hidden>
+  <h1>Galerie</h1>
+  <p>Vidéos gardées sur cet appareil. Télécharge celles que tu veux conserver.</p>
+  <p id="gmsg" role="status"></p>
+  <div id="list" class="grid"></div>
+</section>
+<section id="t-co" hidden>
+  <h1>Comparer</h1>
+  <div class="row"><select id="ca" aria-label="Première série"></select></div>
+  <div class="row"><select id="cb" aria-label="Deuxième série"></select></div>
+  <div class="glass"><canvas id="cmp" width="720" height="900"></canvas><p id="cinfo"></p></div>
+</section>
+</main>
+<nav>
+  <button data-t="an" aria-current="page">Analyser</button>
+  <button data-t="ga">Galerie</button>
+  <button data-t="co">Comparer</button>
+</nav>
+</div>
+<video id="v" muted playsinline preload="auto"></video>
+<script>
+
+const $=i=>document.getElementById(i), v=$('v'), cv=$('cv'), cx=cv.getContext('2d');
+const work=document.createElement('canvas'), wx=work.getContext('2d',{willReadFrequently:true});
+const STEP=1/30, H=14, N=(2*H+1)**2;
+let scale=1, start=null, track=[], cal=[], calibrating=false, busy=false, cancel=false, fixing=false, url=null, downloads=null, cut0=0, cut1=0, last=null;
+window.claude?.use?.('downloads').then(d=>downloads=d);
+const say=t=>$('msg').textContent=t;
+
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f||busy) return;
+  e.target.value=''; resetOutput();
+  if(url) URL.revokeObjectURL(url);
+  url=URL.createObjectURL(f); start=null; track=[]; fixing=false; cal=[]; calibrating=false; showSpeed();
+  say('Chargement…');
+  v.src=url; v.load();
+  try{ await v.play(); v.pause(); }catch(_){}
+  if(v.readyState<2) await new Promise(r=>{v.onloadeddata=r; v.onerror=r});
+  if(!v.videoWidth){ say('Format vidéo illisible ici. Essaie une vidéo MP4.'); return; }
+  cv.width=v.videoWidth; cv.height=v.videoHeight;
+  scale=Math.min(1,640/Math.max(v.videoWidth,v.videoHeight));
+  work.width=Math.round(v.videoWidth*scale); work.height=Math.round(v.videoHeight*scale);
+  $('app').hidden=false; $('seek').max=v.duration; $('seek').value=0;
+  await seek(0); draw(); buttons();
+  cut0=0; cut1=v.duration;
+  for(const id of ['t0','t1']) $(id).max=v.duration;
+  $('t0').value=0; $('t1').value=v.duration;
+  openTrim();
+};
+
+function seek(t){
+  t=Math.max(0,Math.min(t,v.duration-0.001));
+  return new Promise(res=>{
+    if(Math.abs(v.currentTime-t)<1e-4 && !v.seeking) return res();
+    const done=()=>{clearTimeout(to); v.removeEventListener('seeked',done); res()};
+    const to=setTimeout(done,2000);
+    v.addEventListener('seeked',done); v.currentTime=t;
+  });
+}
+function buttons(){
+  $('recut').disabled=busy;
+  $('go').disabled=busy||!start;
+  $('play').disabled=$('save').disabled=$('fix').disabled=busy||track.length<2;
+  $('cal').disabled=busy; showSpeed();
+  $('seek').disabled=busy; $('file').disabled=busy;
+  $('stop').hidden=!busy;
+}
+
+/* position (lissée) au temps t */
+function at(t){
+  if(!track.length||t<track[0].t-STEP/2) return null;
+  let i=0; while(i<track.length-1&&track[i+1].t<=t+1e-4) i++;
+  return i;
+}
+function smooth(i){
+  const a=track[Math.max(0,i-1)], b=track[i], c=track[Math.min(track.length-1,i+1)];
+  if(i===0||i===track.length-1) return b;
+  return {x:(a.x+2*b.x+c.x)/4, y:(a.y+2*b.y+c.y)/4};
+}
+function draw(t=v.currentTime){
+  cx.drawImage(v,0,0,cv.width,cv.height);
+  const u=Math.max(cv.width,cv.height)/200;
+  const i=at(t);
+  let p=null;
+  if(i!==null){
+    cx.strokeStyle='#39ff14'; cx.lineWidth=u*.7; cx.lineJoin=cx.lineCap='round'; cx.beginPath();
+    for(let k=0;k<=i;k++){const q=smooth(k); k?cx.lineTo(q.x,q.y):cx.moveTo(q.x,q.y)}
+    cx.stroke(); p=smooth(i);
+  } else if(start && Math.abs(t-start.t)<STEP) p=start;
+  if(p){cx.fillStyle='#39ff14'; cx.beginPath(); cx.arc(p.x,p.y,u*1.1,0,7); cx.fill();
+    cx.strokeStyle='#06200a'; cx.lineWidth=u*.25; cx.stroke();}
+  if(calibrating) cal.forEach(q=>{cx.fillStyle='#fff'; cx.beginPath(); cx.arc(q.x,q.y,u*.9,0,7); cx.fill()});
+}
+
+$('seek').oninput=async e=>{ if(busy) return; v.pause(); await seek(+e.target.value); draw(); };
+
+cv.onclick=async e=>{
+  if(busy||!v.videoWidth) return;
+  if(!calibrating && track.length && !fixing) return say('Pour modifier le point, touche d\'abord « Corriger ici ».');
+  const r=cv.getBoundingClientRect(), k=Math.min(r.width/cv.width,r.height/cv.height);
+  const x=(e.clientX-r.left-(r.width-cv.width*k)/2)/k, y=(e.clientY-r.top-(r.height-cv.height*k)/2)/k;
+  if(x<0||y<0||x>cv.width||y>cv.height) return;
+  v.pause();
+  if(calibrating){
+    cal.push({x,y}); draw();
+    if(cal.length<2) return say('Touche maintenant le bas du même disque.');
+    calibrating=false;
+    if(Math.abs(cal[1].y-cal[0].y)<20){ cal=[]; say('Points trop proches. Recommence la calibration.'); }
+    else say('Calibration faite.');
+    draw(); showSpeed(); return;
+  }
+  const p={x,y,t:v.currentTime};
+  if(fixing){
+    fixing=false;
+    if(p.t<track[0].t){ start=p; track=[]; }
+    else { track=track.filter(q=>q.t<p.t-STEP/2); }
+    return run(p);
+  }
+  start=p; draw(); buttons(); say('Point placé. Touche « Lancer le suivi », ou retouche pour l\'ajuster.');
+};
+
+/* --- suivi par corrélation d'image (sans IA) --- */
+function gray(){
+  wx.drawImage(v,0,0,work.width,work.height);
+  const d=wx.getImageData(0,0,work.width,work.height).data, g=new Float32Array(work.width*work.height);
+  for(let i=0;i<g.length;i++) g[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];
+  return g;
+}
+function patch(g,x,y){
+  const W=work.width,Hh=work.height,o=new Float32Array(N); x=Math.round(x); y=Math.round(y);
+  let k=0,m=0;
+  for(let j=-H;j<=H;j++) for(let i=-H;i<=H;i++){
+    const xx=Math.max(0,Math.min(W-1,x+i)), yy=Math.max(0,Math.min(Hh-1,y+j));
+    m+=o[k++]=g[yy*W+xx];
+  }
+  m/=N; let n=0; for(k=0;k<N;k++){o[k]-=m; n+=o[k]*o[k]}
+  n=Math.sqrt(n)||1; for(k=0;k<N;k++) o[k]/=n;
+  return o;
+}
+const dot=(a,b)=>{let s=0; for(let k=0;k<N;k++) s+=a[k]*b[k]; return s};
+function match(g,ref,cur,px,py,R){
+  let best={s:-2,x:px,y:py};
+  const test=(x,y)=>{
+    if(x<0||y<0||x>=work.width||y>=work.height) return;
+    const p=patch(g,x,y);
+    const s=Math.max(dot(p,ref),.97*dot(p,cur)) - .08*Math.hypot(x-px,y-py)/R;
+    if(s>best.s) best={s,x,y};
+  };
+  const cxr=Math.round(px), cyr=Math.round(py);
+  for(let y=cyr-R;y<=cyr+R;y+=3) for(let x=cxr-R;x<=cxr+R;x+=3) test(x,y);
+  const b={...best};
+  for(let y=b.y-2;y<=b.y+2;y++) for(let x=b.x-2;x<=b.x+2;x++) test(x,y);
+  return best;
+}
+
+async function run(p){
+  busy=true; cancel=false; resetOutput(); buttons();
+  await seek(p.t);
+  let g=gray(), x=p.x*scale, y=p.y*scale, vx=0, vy=0, lost=0, missed=0;
+  const ref=patch(g,x,y); let cur=ref.slice();
+  track.push({t:p.t,x:p.x,y:p.y});
+  let pending=[];
+  for(let t=p.t+STEP; t<cut1 && !cancel; t+=STEP){
+    await seek(t); g=gray();
+    const R=Math.min(70,28+lost*6);
+    const m=match(g,ref,cur,x+(lost?0:vx),y+(lost?0:vy),R);
+    if(m.s>.55){
+      const nx=m.x, ny=m.y;
+      /* points cachés : interpolation entre les deux positions vues */
+      pending.forEach((tt,i)=>{const a=(i+1)/(pending.length+1); track.push({t:tt,x:(x+(nx-x)*a)/scale,y:(y+(ny-y)*a)/scale})});
+      missed+=pending.length;
+      vx=lost?0:nx-x; vy=lost?0:ny-y; x=nx; y=ny; lost=0; pending=[];
+      if(m.s>.75) cur=patch(g,x,y);
+      track.push({t,x:x/scale,y:y/scale});
+    } else { lost++; pending.push(t); }
+    draw(t); $('seek').value=t;
+    say(lost>8?'Barre perdue. Tu peux arrêter et corriger.':`Suivi en cours… ${Math.round(100*(t-p.t)/(cut1-p.t))} %`);
+  }
+  busy=false; buttons();
+  say(lost>8?'La barre a été perdue avant la fin. Avance jusqu\'à l\'endroit où le tracé s\'arrête et touche « Corriger ici ».'
+    :`Suivi terminé${missed?`, ${missed} image(s) estimée(s)`:''}. Vérifie avec « Lire ».`);
+}
+$('go').onclick=()=>{ if(!start) return; track=[]; run(start); };
+$('stop').onclick=()=>cancel=true;
+$('fix').onclick=()=>{ v.pause(); fixing=true; say('Mets le curseur là où le point dérape, puis touche le bon endroit. La suite sera recalculée.'); };
+
+function playThrough(){
+  return new Promise(async res=>{
+    await seek(cut0); draw(cut0);
+    let id;
+    const loop=()=>{
+      draw(); $('seek').value=v.currentTime;
+      if(v.currentTime>=cut1-.02) v.pause();
+      if(v.ended||v.paused||cancel){ cancelAnimationFrame(id); return res(); }
+      id=requestAnimationFrame(loop);
+    };
+    try{ await v.play(); }catch(_){ return res(); }
+    loop();
+  });
+}
+$('play').onclick=async()=>{ fixing=false; cancel=false; await playThrough(); };
+
+
+
+/* --- découpe avant analyse --- */
+const sec=t=>t.toFixed(1).replace('.',',')+' s';
+function preview(){
+  const c=$('tcv'); if(c.width!==cv.width){c.width=cv.width; c.height=cv.height}
+  c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+}
+function labels(){ $('l0').textContent=sec(+$('t0').value); $('l1').textContent=sec(+$('t1').value); }
+async function openTrim(){
+  v.pause(); $('trim').hidden=false; $('work').hidden=true; labels();
+  await seek(+$('t0').value); preview(); say('Choisis le début et la fin, puis valide.');
+}
+let wanted=null, seeking=false;
+async function scrub(t){
+  v.pause(); wanted=t; if(seeking) return; seeking=true;
+  while(wanted!==null){ const n=wanted; wanted=null; await seek(n); preview(); }
+  seeking=false;
+}
+$('t0').oninput=()=>{ const a=Math.min(+$('t0').value,+$('t1').value-.3); $('t0').value=Math.max(0,a); labels(); scrub(+$('t0').value); };
+$('t1').oninput=()=>{ const b=Math.max(+$('t1').value,+$('t0').value+.3); $('t1').value=b; labels(); scrub(+$('t1').value); };
+$('tplay').onclick=async()=>{
+  await seek(+$('t0').value);
+  try{ await v.play(); }catch(_){ return; }
+  const loop=()=>{ preview(); if($('trim').hidden||v.paused) return; if(v.ended||v.currentTime>=+$('t1').value) return v.pause(); requestAnimationFrame(loop); };
+  loop();
+};
+$('tok').onclick=async()=>{
+  v.pause();
+  const a=+$('t0').value, b=+$('t1').value, changed=Math.abs(a-cut0)>.01||Math.abs(b-cut1)>.01||!start;
+  cut0=a; cut1=b; $('trim').hidden=true; $('work').hidden=false;
+  if(changed){ start=null; track=[]; fixing=false; resetOutput(); }
+  $('seek').min=cut0; $('seek').max=cut1;
+  await seek(changed?cut0:v.currentTime); $('seek').value=v.currentTime; draw(); buttons();
+  say('Touche le centre du bout de la barre.');
+};
+$('recut').onclick=openTrim;
+
+/* --- téléchargement direct --- */
+function resetOutput(){ last=null; $('dlnow').hidden=true; $('dlmsg').textContent=''; }
+$('dlnow').onclick=()=>{ if(last) download(last,'dlmsg'); };
+
+$('cal').onclick=()=>{ if(!v.videoWidth) return; v.pause(); cal=[]; calibrating=true; fixing=false; draw(); say('Touche le haut d\'un disque de la barre.'); };
+$('diam').oninput=()=>showSpeed();
+
+/* --- vitesse : plus grande montée de la barre --- */
+const pxPerCm=()=>cal.length===2&&+$('diam').value>0 ? Math.abs(cal[1].y-cal[0].y)/+$('diam').value : 0;
+function speeds(){
+  const k=pxPerCm(); if(!k||track.length<8) return null;
+  const y=track.map((_,i)=>smooth(i).y);
+  let low=0,a=0,b=0,best=0;
+  for(let i=1;i<y.length;i++){ if(y[i]>y[low]) low=i; if(y[low]-y[i]>best){best=y[low]-y[i]; a=low; b=i} }
+  if(best/k<10) return null;
+  let s=a,e=b;
+  while(s<b && y[a]-y[s]<best*.03) s++;
+  while(e>s && y[e]-y[b]<best*.03) e--;
+  if(e-s<3) return null;
+  const mean=(y[s]-y[e])/k/100/(track[e].t-track[s].t);
+  let peak=0;
+  for(let i=s;i+4<=e;i++) peak=Math.max(peak,(y[i]-y[i+4])/k/100/(track[i+4].t-track[i].t));
+  return {mean,peak:Math.max(peak,mean),rise:best/k};
+}
+const fmt=n=>n.toFixed(2).replace('.',',');
+function showSpeed(){
+  const s=speeds();
+  $('speed').textContent=s?`Montée estimée : ${fmt(s.mean)} m/s en moyenne, ${fmt(s.peak)} m/s au pic, ${Math.round(s.rise)} cm.`
+    :cal.length===2?'Calibré. La vitesse s\'affiche après le suivi d\'une montée.':'Vitesse : touche « Calibrer la vitesse » (haut puis bas d\'un disque).';
+}
+
+/* --- galerie (IndexedDB, sur cet appareil) --- */
+let db=null, items=[], urls=[];
+const req=r=>new Promise((ok,ko)=>{r.onsuccess=()=>ok(r.result); r.onerror=()=>ko(r.error)});
+async function openDb(){
+  try{
+    const r=indexedDB.open('trace-barre',1);
+    r.onupgradeneeded=()=>r.result.createObjectStore('s',{keyPath:'id'});
+    db=await Promise.race([req(r),new Promise((_,ko)=>setTimeout(ko,3000))]);
+  }catch(_){ db=null; }
+}
+const store=m=>db.transaction('s',m).objectStore('s');
+async function loadItems(){
+  try{ items=db?(await req(store('readonly').getAll())).sort((a,b)=>b.id-a.id):items; }catch(_){}
+}
+async function download(it,out='gmsg'){
+  const name=`${it.move.replace(/ /g,'-')}-${it.id}.${it.blob.type.includes('mp4')?'mp4':'webm'}`, note=t=>$(out).textContent=t;
+  try{
+    if(downloads) await downloads.save({filename:name,data:it.blob});
+    else if(!window.claude){ const a=document.createElement('a'); a.href=URL.createObjectURL(it.blob); a.download=name; a.click(); }
+    else return note('Téléchargement indisponible ici. Ouvre la page dans le navigateur du téléphone (claude.ai).');
+    note('C\'est parti. Sur iPhone, choisis « Enregistrer la vidéo » dans le menu de partage.');
+  }catch(e){
+    note(e?.code==='declined'?'Téléchargement annulé.'
+      :e?.code==='host_unavailable'?'Cette application ne peut pas enregistrer de fichier. Ouvre la page dans le navigateur du téléphone (claude.ai).'
+      :'Le téléchargement a échoué. Réessaie depuis le navigateur.');
+  }
+}
+const el=(tag,text,cls)=>{const n=document.createElement(tag); if(text) n.textContent=text; if(cls) n.className=cls; return n};
+const label=it=>`${it.move}${it.load?' · '+it.load+' kg':''}`;
+const when=it=>new Date(it.id).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+function gallery(){
+  urls.forEach(u=>URL.revokeObjectURL(u)); urls=[];
+  const L=$('list'); L.textContent='';
+  if(!items.length) return L.append(el('p','Aucune vidéo. Analyse une série puis enregistre-la.'));
+  for(const it of items){
+    const c=el('article','','glass item'), img=el('img'); img.src=it.thumb; img.alt=label(it);
+    c.append(img,el('b',label(it)),el('small',when(it)+(it.speed?` · ${fmt(it.speed.mean)} m/s`:'')));
+    const row=el('div','','row'), see=el('button','Voir'), dl=el('button','Télécharger'), del=el('button','Supprimer');
+    see.onclick=()=>{const u=URL.createObjectURL(it.blob); urls.push(u); const m=el('video'); m.src=u; m.controls=true; m.playsInline=true; img.replaceWith(m); m.play().catch(()=>{}); see.remove()};
+    dl.onclick=()=>download(it);
+    del.onclick=async()=>{ if(!del.dataset.sure){del.dataset.sure=1; del.textContent='Confirmer'; return}
+      try{ if(db) await req(store('readwrite').delete(it.id)); }catch(_){}
+      items=items.filter(x=>x.id!==it.id); gallery(); };
+    row.append(see,dl,del); c.append(row); L.append(c);
+  }
+}
+
+$('save').onclick=async()=>{
+  if(!cv.captureStream||!window.MediaRecorder) return say('Ce navigateur ne sait pas créer la vidéo. Filme ton écran pendant « Lire ».');
+  busy=true; cancel=false; fixing=false; calibrating=false; buttons(); say('Création de la vidéo, garde la page ouverte…');
+  const type=['video/mp4','video/webm;codecs=vp9','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+  try{
+    await seek(cut0); draw(cut0);
+    const rec=new MediaRecorder(cv.captureStream(30),{mimeType:type,videoBitsPerSecond:8e6}), parts=[];
+    rec.ondataavailable=e=>e.data.size&&parts.push(e.data);
+    const end=new Promise(r=>rec.onstop=r);
+    rec.start(); await playThrough(); rec.stop(); await end;
+    if(cancel) say('Enregistrement annulé.');
+    else{
+      const th=document.createElement('canvas'), f=360/Math.max(cv.width,cv.height);
+      th.width=cv.width*f; th.height=cv.height*f; th.getContext('2d').drawImage(cv,0,0,th.width,th.height);
+      const k=pxPerCm(), o=smooth(0);
+      const it={id:Date.now(),move:$('move').value,load:$('load').value,blob:new Blob(parts,{type}),thumb:th.toDataURL('image/jpeg',.8),
+        speed:speeds(),cm:!!k,path:track.map((_,i)=>{const q=smooth(i), d=k||cv.height; return [(q.x-o.x)/d,(q.y-o.y)/d]})};
+      items.unshift(it); last=it; $('dlnow').hidden=false;
+      try{ if(!db) throw 0; await req(store('readwrite').put(it)); say('Vidéo prête, ajoutée à la galerie.'); }
+      catch(_){ say('Ajouté pour cette session seulement (stockage plein ou bloqué). Télécharge la vidéo.'); }
+    }
+  }catch(_){ say('La création de la vidéo a échoué.'); }
+  busy=false; buttons();
+};
+
+/* --- comparaison --- */
+function fillCompare(){
+  ['ca','cb'].forEach((id,n)=>{
+    const s=$(id), prev=s.value; s.textContent='';
+    items.forEach(it=>{const o=el('option',`${n?'Blanc':'Vert'} : ${label(it)} (${when(it)})`); o.value=it.id; s.append(o)});
+    if(items.some(i=>i.id==prev)) s.value=prev; else if(n&&items[1]) s.value=items[1].id;
+  });
+  compare();
+}
+function compare(){
+  const c=$('cmp'), g=c.getContext('2d'); g.clearRect(0,0,c.width,c.height);
+  const A=items.find(i=>i.id==$('ca').value), B=items.find(i=>i.id==$('cb').value);
+  if(items.length<2||!A||!B){ $('cinfo').textContent='Enregistre au moins deux séries pour les comparer.'; return; }
+  const all=[...A.path,...B.path], xs=all.map(p=>p[0]), ys=all.map(p=>p[1]);
+  const x0=Math.min(...xs), x1=Math.max(...xs), y0=Math.min(...ys), y1=Math.max(...ys);
+  const k=Math.min((c.width-80)/(x1-x0||1),(c.height-80)/(y1-y0||1));
+  [[A,'#39ff14'],[B,'#fff']].forEach(([it,col])=>{
+    g.strokeStyle=g.fillStyle=col; g.lineWidth=6; g.lineJoin=g.lineCap='round'; g.beginPath();
+    it.path.forEach((p,i)=>{const x=c.width/2+(p[0]-(x0+x1)/2)*k, y=c.height/2+(p[1]-(y0+y1)/2)*k; i?g.lineTo(x,y):g.moveTo(x,y)}); g.stroke();
+    const p=it.path[0]; g.beginPath(); g.arc(c.width/2+(p[0]-(x0+x1)/2)*k,c.height/2+(p[1]-(y0+y1)/2)*k,12,0,7); g.fill();
+  });
+  const v2=i=>i.speed?fmt(i.speed.mean)+' m/s':'non calibrée';
+  $('cinfo').textContent=`Départs superposés. Vitesse moyenne : vert ${v2(A)}, blanc ${v2(B)}.`+(A.cm&&B.cm?' Échelle réelle.':' Échelle approximative : calibre les deux séries et cadre-les pareil.');
+}
+$('ca').onchange=$('cb').onchange=compare;
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  if(busy) return say('Attends la fin, ou touche « Arrêter ».');
+  v.pause();
+  document.querySelectorAll('nav button').forEach(x=>x===b?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
+  ['an','ga','co'].forEach(t=>$('t-'+t).hidden=t!==b.dataset.t);
+  if(b.dataset.t==='ga') gallery();
+  if(b.dataset.t==='co') fillCompare();
+  scrollTo(0,0);
+});
+
+(async()=>{
+  const wait=new Promise(r=>setTimeout(r,900));
+  await openDb(); await loadItems(); await wait;
+  $('skel').hidden=true; $('root').hidden=false;
+})();
+</script>
+</body>
+</html>
